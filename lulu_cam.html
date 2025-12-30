@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Image Motion Feedback</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: sans-serif;
+        }
+        canvas {
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px;
+            border-radius: 5px;
+            pointer-events: auto;
+            z-index: 10;
+            max-width: 300px;
+        }
+        video {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
+        <label for="persistence">Lifetime:</label>
+        <input type="range" id="persistence" min="10" max="300" step="1" value="100" style="width: 120px;">
+    </div>
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
+        <label for="expansion">Speed:</label>
+        <input type="range" id="expansion" min="0" max="20" step="0.1" value="5" style="width: 120px;">
+    </div>
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
+        <label for="size">Image Size:</label>
+        <input type="range" id="size" min="5" max="200" step="1" value="64" style="width: 120px;">
+    </div>
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
+        <label for="density">Density:</label>
+        <input type="range" id="density" min="1" max="100" step="1" value="50" style="width: 120px;">
+    </div>
+    <div style="display: flex; justify-content: space-between; align-items: center;">
+        <label for="gravity">Gravity:</label>
+        <input type="checkbox" id="gravity">
+    </div>
+</div>
+<video id="videoFeed" autoplay playsinline></video>
+<canvas id="displayCanvas"></canvas>
+
+<script>
+    const displayCanvas = document.getElementById('displayCanvas');
+    const ctx = displayCanvas.getContext('2d');
+    const video = document.getElementById('videoFeed');
+
+    // Offscreen canvas for motion detection (low res for performance)
+    const motionCanvas = document.createElement('canvas');
+    const motionCtx = motionCanvas.getContext('2d');
+    
+    let width, height;
+    let motionWidth, motionHeight;
+    let prevFrameData = null;
+    let feedbackImage = null;
+    let particles = [];
+    
+    // Configuration
+    const MOTION_SCALE = 0.2; // Downsample for performance (1/5th size)
+    const THRESHOLD = 20;     // Pixel difference threshold to count as motion
+
+    function resize() {
+        width = window.innerWidth;
+        height = window.innerHeight;
+        
+        displayCanvas.width = width;
+        displayCanvas.height = height;
+        
+        // Motion processing resolution
+        motionWidth = Math.floor(width * MOTION_SCALE);
+        motionHeight = Math.floor(height * MOTION_SCALE);
+        
+        motionCanvas.width = motionWidth;
+        motionCanvas.height = motionHeight;
+        
+        // Reset previous frame data on resize
+        prevFrameData = null;
+        
+        // Fill black initially
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, width, height);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // EMBEDDED IMAGE SETUP
+    // To use your own image:
+    // 1. Convert your PNG to Base64 (search "image to base64 online").
+    // 2. Paste the data string below, replacing the function call.
+    // Example: const EMBEDDED_IMAGE_SRC = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...";
+    const EMBEDDED_IMAGE_SRC = "data:image/png;base64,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";
+
+    const img = new Image();
+    img.onload = () => { feedbackImage = img; };
+    img.src = EMBEDDED_IMAGE_SRC;
+
+    async function setupCamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } 
+            });
+            video.srcObject = stream;
+        } catch (err) {
+            console.error("Error accessing camera:", err);
+            document.getElementById('ui').innerText = "Error: Camera access denied.";
+        }
+    }
+
+    function loop() {
+        if (video.readyState === video.HAVE_ENOUGH_DATA) {
+            // 1. Draw current video to small motion canvas
+            motionCtx.drawImage(video, 0, 0, motionWidth, motionHeight);
+            const frameData = motionCtx.getImageData(0, 0, motionWidth, motionHeight);
+            const data = frameData.data;
+
+            // 2. Calculate Motion & Spawn Particles
+            if (prevFrameData) {
+                const prevData = prevFrameData.data;
+                const speed = parseFloat(document.getElementById('expansion').value);
+                const lifetime = parseInt(document.getElementById('persistence').value);
+                const size = parseInt(document.getElementById('size').value);
+                const density = parseInt(document.getElementById('density').value) / 100;
+                
+                // Step through pixels to avoid too many particles (optimization)
+                const step = 4; 
+                
+                for (let y = 0; y < motionHeight; y += step) {
+                    for (let x = 0; x < motionWidth; x += step) {
+                        const i = (y * motionWidth + x) * 4;
+                        
+                    // Simple RGB difference
+                    const rDiff = Math.abs(data[i] - prevData[i]);
+                    const gDiff = Math.abs(data[i+1] - prevData[i+1]);
+                    const bDiff = Math.abs(data[i+2] - prevData[i+2]);
+                    
+                    if (rDiff + gDiff + bDiff > THRESHOLD * 3) {
+                            // Density check to reduce reproductions
+                            if (Math.random() > density) continue;
+
+                            // Motion detected
+                            // Map back to screen coordinates
+                            const screenX = x / MOTION_SCALE;
+                            const screenY = y / MOTION_SCALE;
+                            
+                            // Random velocity based on speed slider
+                            const angle = Math.random() * Math.PI * 2;
+                            const vel = Math.random() * speed;
+                            const vx = Math.cos(angle) * vel;
+                            const vy = Math.sin(angle) * vel;
+                            
+                            particles.push({
+                                x: screenX,
+                                y: screenY,
+                                vx: vx,
+                                vy: vy,
+                                life: lifetime,
+                                maxLife: lifetime,
+                                size: size
+                            });
+                        }
+                    }
+                }
+            }
+            
+            // Save current frame for next loop
+            prevFrameData = frameData;
+
+            // 3. Draw Everything
+            // Draw video background
+            ctx.drawImage(video, 0, 0, width, height);
+            
+            // Update and Draw Particles
+            const gravity = document.getElementById('gravity').checked;
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                if (gravity) {
+                    p.vy += 0.5; // Apply gravity acceleration
+                }
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life--;
+                
+                if (p.life <= 0) {
+                    particles.splice(i, 1);
+                    continue;
+                }
+                
+                ctx.globalAlpha = p.life / p.maxLife;
+                if (feedbackImage) {
+                    ctx.drawImage(feedbackImage, p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+                } else {
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.size/2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+            ctx.globalAlpha = 1.0;
+        }
+        
+        requestAnimationFrame(loop);
+    }
+
+    setupCamera();
+    loop();
+</script>
+</body>
+</html>
